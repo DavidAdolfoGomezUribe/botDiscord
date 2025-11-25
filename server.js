@@ -17,6 +17,7 @@ import {
 import "dotenv/config";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import fs from "node:fs";
 
 // ==== Arreglar __dirname en ES modules ====
 const __filename = fileURLToPath(import.meta.url);
@@ -24,7 +25,40 @@ const __dirname = path.dirname(__filename);
 // =========================================
 
 // 🔊 Tiempo máximo de reproducción para TODOS los sonidos (en segundos)
-const MAX_SOUND_SECONDS = 7.5;
+const MAX_SOUND_SECONDS = 8;
+
+// 📂 Carpeta de sonidos
+const SOUNDS_DIR = path.join(__dirname, "sounds");
+
+// 🔠 Helper: generar un id y un label bonito a partir del nombre del archivo
+function buildSoundInfo(fileName) {
+  const parsed = path.parse(fileName); // { name, ext }
+  const id = parsed.name.toLowerCase().replace(/\s+/g, "-"); // solo por si acaso
+  const label = parsed.name
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase()); // capitalizar
+
+  return { id, file: fileName, label };
+}
+
+// 🔄 Cargar sonidos desde la carpeta
+function loadSounds() {
+  if (!fs.existsSync(SOUNDS_DIR)) {
+    fs.mkdirSync(SOUNDS_DIR, { recursive: true });
+  }
+
+  const files = fs.readdirSync(SOUNDS_DIR).filter((f) => f.endsWith(".mp3"));
+
+  const sounds = files.map(buildSoundInfo);
+
+  console.log("Sonidos cargados:", sounds.map((s) => s.file));
+  return sounds;
+}
+
+// 🧾 Lista de sonidos en memoria
+let sounds = loadSounds();
 
 const client = new Client({
   intents: [
@@ -39,69 +73,87 @@ client.once(Events.ClientReady, (c) => {
   console.log(`Bot conectado como: ${c.user.tag}`);
 });
 
-// ==== Comandos y botones ====
+// 🎧 Helper genérico para reproducir cualquier sonido
+async function playSound(interaction, sound) {
+  const member = interaction.member;
+  const voiceChannel = member.voice?.channel;
 
+  if (!voiceChannel) {
+    await interaction.reply({
+      content: "❌ Debes estar en un canal de voz para reproducir el sonido.",
+      ephemeral: true,
+    });
+    return;
+  }
+
+  const filePath = path.join(SOUNDS_DIR, sound.file);
+
+  const connection = joinVoiceChannel({
+    channelId: voiceChannel.id,
+    guildId: voiceChannel.guild.id,
+    adapterCreator: voiceChannel.guild.voiceAdapterCreator,
+    selfDeaf: false,
+  });
+
+  const player = createAudioPlayer();
+  const resource = createAudioResource(filePath);
+
+  player.play(resource);
+  connection.subscribe(player);
+
+  await interaction.reply({
+    content: `🎵 Reproduciendo **${sound.label}**...`,
+    ephemeral: true,
+  });
+
+  // ⏱ límite global
+  const timeout = setTimeout(() => {
+    player.stop();
+    connection.destroy();
+  }, MAX_SOUND_SECONDS * 1000);
+
+  player.on(AudioPlayerStatus.Idle, () => {
+    clearTimeout(timeout);
+    connection.destroy();
+  });
+}
+
+// ==== Comandos y botones ====
 client.on(Events.InteractionCreate, async (interaction) => {
   // Slash command /buttons
   if (interaction.isChatInputCommand()) {
     if (interaction.commandName === "buttons") {
-      const row1 = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId("sound_heavy")
-          .setLabel("Heavy Machine Gun")
-          .setStyle(ButtonStyle.Primary),
+      if (!sounds.length) {
+        await interaction.reply({
+          content: "No hay sonidos en la carpeta `sounds/` 😢",
+          ephemeral: true,
+        });
+        return;
+      }
 
-        new ButtonBuilder()
-          .setCustomId("sound_goku")
-          .setLabel("Goku Eta Vaina E Seria")
-          .setStyle(ButtonStyle.Primary),
+      // Discord permite máximo 5 botones por fila y 25 por mensaje
+      const maxButtons = 25;
+      const limitedSounds = sounds.slice(0, maxButtons);
 
-        new ButtonBuilder()
-          .setCustomId("sound_spiderman")
-          .setLabel("spiderman-meme")
-          .setStyle(ButtonStyle.Primary),
+      const rows = [];
+      for (let i = 0; i < limitedSounds.length; i += 5) {
+        const slice = limitedSounds.slice(i, i + 5);
 
-        new ButtonBuilder()
-          .setCustomId("sound_3")
-          .setLabel("Vine Boom 💥")
-          .setStyle(ButtonStyle.Primary),
+        const row = new ActionRowBuilder().addComponents(
+          ...slice.map((sound) =>
+            new ButtonBuilder()
+              .setCustomId(`sound:${sound.id}`)
+              .setLabel(sound.label)
+              .setStyle(ButtonStyle.Primary)
+          )
+        );
 
-        new ButtonBuilder()
-          .setCustomId("sound_4")
-          .setLabel("Among Us 😳")
-          .setStyle(ButtonStyle.Primary),
-      );
-
-      const row2 = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId("sound_5")
-          .setLabel("Metal Pipe 🧱")
-          .setStyle(ButtonStyle.Primary),
-
-        new ButtonBuilder()
-          .setCustomId("sound_6")
-          .setLabel("Windows Error 💻")
-          .setStyle(ButtonStyle.Primary),
-
-        new ButtonBuilder()
-          .setCustomId("sound_7")
-          .setLabel("Discord Join 🔔")
-          .setStyle(ButtonStyle.Primary),
-
-        new ButtonBuilder()
-          .setCustomId("sound_8")
-          .setLabel("Fart 😂")
-          .setStyle(ButtonStyle.Primary),
-
-        new ButtonBuilder()
-          .setCustomId("sound_9")
-          .setLabel("Wow! 😮")
-          .setStyle(ButtonStyle.Primary),
-      );
+        rows.push(row);
+      }
 
       await interaction.reply({
-        content: "Aquí tienes 10 sonidos como botones:",
-        components: [row1, row2],
+        content: "Aquí tienes los sonidos disponibles:",
+        components: rows,
       });
     }
 
@@ -112,151 +164,22 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (interaction.isButton()) {
     const id = interaction.customId;
 
-    const member = interaction.member;
-    const voiceChannel = member.voice?.channel;
+    // Esperamos IDs del tipo "sound:slug"
+    if (!id.startsWith("sound:")) return;
 
-    // Validar canal de voz
-    if (!voiceChannel) {
+    const slug = id.replace("sound:", "");
+
+    const sound = sounds.find((s) => s.id === slug);
+
+    if (!sound) {
       await interaction.reply({
-        content: "❌ Debes estar en un canal de voz para reproducir el sonido.",
+        content: "❌ No encontré ese sonido. Tal vez fue borrado.",
         ephemeral: true,
       });
       return;
     }
 
-    // ==== HEAVY MACHINE GUN ====
-    if (id === "sound_heavy") {
-      const filePath = path.join(__dirname, "sounds", "heavy-machine-gun.mp3");
-
-      const connection = joinVoiceChannel({
-        channelId: voiceChannel.id,
-        guildId: voiceChannel.guild.id,
-        adapterCreator: voiceChannel.guild.voiceAdapterCreator,
-        selfDeaf: false,
-      });
-
-      const player = createAudioPlayer();
-      const resource = createAudioResource(filePath);
-
-      player.play(resource);
-      connection.subscribe(player);
-
-      await interaction.reply({
-        content: "🎵 Reproduciendo **Heavy Machine Gun** 🔫...",
-        ephemeral: true,
-      });
-
-      // ⏱ límite global
-      const timeout = setTimeout(() => {
-        player.stop();
-        connection.destroy();
-      }, MAX_SOUND_SECONDS * 1000);
-
-      player.on(AudioPlayerStatus.Idle, () => {
-        clearTimeout(timeout);
-        connection.destroy();
-      });
-
-      return;
-    }
-
-    // ==== GOKU ETA VAINA E SERIA ====
-    if (id === "sound_goku") {
-      const filePath = path.join(
-        __dirname,
-        "sounds",
-        "goku-eta-vaina-e-seria.mp3"
-      );
-
-      const connection = joinVoiceChannel({
-        channelId: voiceChannel.id,
-        guildId: voiceChannel.guild.id,
-        adapterCreator: voiceChannel.guild.voiceAdapterCreator,
-        selfDeaf: false,
-      });
-
-      const player = createAudioPlayer();
-      const resource = createAudioResource(filePath);
-
-      player.play(resource);
-      connection.subscribe(player);
-
-      await interaction.reply({
-        content: "🐉 Reproduciendo **Goku Eta Vaina E Seria**...",
-        ephemeral: true,
-      });
-
-      // ⏱ límite global
-      const timeout = setTimeout(() => {
-        player.stop();
-        connection.destroy();
-      }, MAX_SOUND_SECONDS * 1000);
-
-      player.on(AudioPlayerStatus.Idle, () => {
-        clearTimeout(timeout);
-        connection.destroy();
-      });
-
-      return;
-    }
-
-    // ==== SPIDERMAN MEME ====
-    if (id === "sound_spiderman") {
-      const filePath = path.join(
-        __dirname,
-        "sounds",
-        "spiderman-meme-song.mp3"
-      );
-
-      const connection = joinVoiceChannel({
-        channelId: voiceChannel.id,
-        guildId: voiceChannel.guild.id,
-        adapterCreator: voiceChannel.guild.voiceAdapterCreator,
-        selfDeaf: false,
-      });
-
-      const player = createAudioPlayer();
-      const resource = createAudioResource(filePath);
-
-      player.play(resource);
-      connection.subscribe(player);
-
-      await interaction.reply({
-        content: "🕷️ Reproduciendo **Spiderman Meme Song**...",
-        ephemeral: true,
-      });
-
-      // ⏱ límite global
-      const timeout = setTimeout(() => {
-        player.stop();
-        connection.destroy();
-      }, MAX_SOUND_SECONDS * 1000);
-
-      player.on(AudioPlayerStatus.Idle, () => {
-        clearTimeout(timeout);
-        connection.destroy();
-      });
-
-      return;
-    }
-
-    // ==== RESTO (DEMO) ====
-    const demos = {
-      sound_3: "Vine Boom 💥",
-      sound_4: "Among Us 😳",
-      sound_5: "Metal Pipe 🧱",
-      sound_6: "Windows Error 💻",
-      sound_7: "Discord Join 🔔",
-      sound_8: "Fart 😂",
-      sound_9: "Wow! 😮",
-    };
-
-    if (demos[id]) {
-      await interaction.reply({
-        content: `Aquí sonaría **${demos[id]}** (demo)`,
-        ephemeral: true,
-      });
-    }
+    await playSound(interaction, sound);
   }
 });
 
